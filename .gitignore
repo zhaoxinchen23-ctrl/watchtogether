@@ -17,3 +17,17 @@ cookies.txt
 cookie.txt
 *.pem
 *.key
+
+# Private media, optional tools and local authoring assets
+.media-cache/
+work/
+outputs/
+*.mp4
+*.mkv
+*.mov
+*.m4s
+*.mp3
+*.wav
+tools/*.dll
+tools/*.zip
+tools/*.7z

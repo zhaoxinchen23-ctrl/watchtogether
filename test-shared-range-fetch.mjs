@@ -1,0 +1,10 @@
+import assert from'node:assert/strict';import{createSharedRangeFetch}from'./shared-range-fetch.mjs';
+let calls=0,release;const gate=new Promise(r=>release=r),data=Uint8Array.from({length:65536},(_,i)=>i%251);
+const cache=createSharedRangeFetch(async()=>{calls++;return new Response(new ReadableStream({async start(c){c.enqueue(data.slice(0,32768));await gate;c.enqueue(data.slice(32768));c.close()}}),{status:206,headers:{'Content-Range':'bytes 0-65535/65536','Content-Length':'65536','Content-Type':'video/mp4'}})},{maxBytes:65536,maxEntryBytes:65536});
+const abort=new AbortController();const options={method:'GET',headers:{Range:'bytes=0-65535',Cookie:'session=test-only','User-Agent':'test'},signal:abort.signal};
+const a=await cache.fetch('https://video.quark.cn/a',options),b=await cache.fetch('https://video.quark.cn/a',{...options,signal:undefined});assert.equal(calls,1);
+const ar=a.body.getReader(),br=b.body.getReader();assert.equal((await ar.read()).value.length,32768);const first=await br.read();assert.equal(first.value.length,32768);abort.abort();await assert.rejects(ar.read());
+release();const second=await br.read();assert.deepEqual(new Uint8Array([...first.value,...second.value]),data);assert((await br.read()).done);assert.equal(calls,1);
+const c=await cache.fetch('https://video.quark.cn/a',{...options,signal:undefined});assert.deepEqual(new Uint8Array(await c.arrayBuffer()),data);assert.equal(calls,1);assert.equal(cache.stats().hits,2);
+const other=await cache.fetch('https://video.quark.cn/a',{...options,signal:undefined,headers:{...options.headers,Cookie:'other-session=test-only'}});await other.arrayBuffer();assert.equal(calls,2);assert(cache.stats().reservedBytes<=65536);cache.clear();assert.equal(cache.stats().entries,0);
+console.log('PASS: concurrent viewers share one progressive upstream read; first bytes arrive before range completion; cancelling one viewer preserves another; exact bytes; cache reuse, account separation and memory bound.');
