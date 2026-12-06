@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';import{createQuarkLocal}from'./quark-local.mjs';
+let calls=[],rejectRedirect=false,expired=false;
+const handler=createQuarkLocal({key:'local-key',fetcher:async(url,opts)=>{url=new URL(url);calls.push({url,opts});if(url.pathname.endsWith('/file/sort'))return Response.json(expired?{code:401}:{code:0,data:{list:[{fid:'film1',file_name:'test.mp4',size:123,dir:false,video:true}]},metadata:{_total:1}});if(url.pathname.endsWith('/file/download'))return Response.json({code:0,data:[{download_url:'https://dl-pc-zb.pds.quark.cn/test.mp4',file_name:'test.mp4'}]});if(rejectRedirect)return new Response(null,{status:302,headers:{Location:'https://evil.example/steal'}});return new Response(new Uint8Array([1,2,3]),{status:206,headers:{'Content-Range':'bytes 0-2/123','Content-Length':'3','Content-Type':'video/mp4'}})}});
+async function call(path,body,key='local-key'){return handler(new Request('http://127.0.0.1:4173/quark/'+path,{method:body===undefined?'GET':'POST',headers:{'X-WT-Local':key,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)}))}
+assert.equal((await call('connect',{cookie:'secret=private'},'wrong')).status,403);assert.equal(calls.length,0);
+assert.equal((await call('connect',{cookie:'secret=private\r\nInjected: value'})).status,400);
+let r=await call('connect',{cookie:'secret=private'});assert.equal(r.status,200);let data=await r.json();assert.equal(data.files[0].name,'test.mp4');assert(!JSON.stringify(data).includes('secret'));
+const selected=await(await call('select',{id:'film1'})).json();assert.match(selected.source,/^\/quark\/media\//);
+r=await handler(new Request('http://127.0.0.1:4173'+selected.source,{headers:{Range:'bytes=0-2'}}));assert.equal(r.status,206);assert.deepEqual([...new Uint8Array(await r.arrayBuffer())],[1,2,3]);assert.equal(calls.at(-1).opts.headers.Range,'bytes=0-2');assert.equal(calls.at(-1).opts.headers.Cookie,'secret=private');assert(!r.headers.has('set-cookie'));
+rejectRedirect=true;r=await handler(new Request('http://127.0.0.1:4173'+selected.source));assert.equal(r.status,502);assert(!calls.some(c=>c.url.hostname==='evil.example'));
+await call('logout',{});assert.equal((await handler(new Request('http://127.0.0.1:4173'+selected.source))).status,404);assert.equal((await(await call('status')).json()).connected,false);
+expired=true;r=await call('connect',{cookie:'expired=yes'});assert.equal(r.status,502);assert.equal((await(await call('status')).json()).connected,false);
+console.log('PASS: local authorization, Cookie input validation, directory listing, original file selection, Range streaming, Cookie isolation, redirect allowlist, logout, expired login. All Quark requests mocked; live login not yet tested.');

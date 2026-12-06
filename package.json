@@ -1,0 +1,15 @@
+{
+  "name": "watchtogether",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node check.mjs",
+    "start": "node preview.mjs",
+    "start:public": "node public-entry.mjs",
+    "stop:public": "node stop-public.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

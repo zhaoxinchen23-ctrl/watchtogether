@@ -1,0 +1,5 @@
+import assert from 'node:assert/strict';import{createQuarkLocal}from'./quark-local.mjs';
+async function connect(response){const handler=createQuarkLocal({key:'test',fetcher:async(url)=>{assert.equal(url.searchParams.get('_sort'),'file_type:asc,updated_at:desc');assert.equal(url.searchParams.get('_fetch_sub_dirs'),'0');assert.equal(url.searchParams.get('_fetch_full_path'),'0');return response}});const r=await handler(new Request('http://127.0.0.1:4173/quark/connect',{method:'POST',headers:{'X-WT-Local':'test','Content-Type':'application/json'},body:JSON.stringify({cookie:'private=session-secret'})}));return r.json()}
+let d=await connect(Response.json({code:10001,message:'private=session-secret'},{status:400}));assert.match(d.error,/HTTP 400/);assert.match(d.error,/10001/);assert(!d.error.includes('session-secret'));
+d=await connect(new Response('<html>private=session-secret</html>',{status:400}));assert.match(d.error,/HTTP 400/);assert.match(d.error,/JSON/);assert(!d.error.includes('session-secret'));
+console.log('PASS: verified directory parameters, HTTP 400 numeric diagnostics, non-JSON errors, upstream sensitive-message suppression.');

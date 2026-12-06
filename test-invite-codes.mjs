@@ -1,0 +1,11 @@
+import{DatabaseSync}from'node:sqlite';import{readFileSync,readdirSync}from'node:fs';import assert from'node:assert/strict';import worker from'./dist/server/index.js';
+const sqlite=new DatabaseSync(':memory:');for(const file of readdirSync('drizzle').filter(f=>f.endsWith('.sql')).sort())sqlite.exec(readFileSync('drizzle/'+file,'utf8'));
+const DB={prepare(sql){return{bind(...args){return{async run(){return sqlite.prepare(sql).run(...args)},async first(){return sqlite.prepare(sql).get(...args)||null},async all(){return{results:sqlite.prepare(sql).all(...args)}}}}}}};
+const host=crypto.randomUUID(),guest=crypto.randomUUID();async function call(path,body,token=host){const r=await worker.fetch(new Request('https://test/api/'+path,{method:body?'POST':'GET',headers:{'X-Member':token,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined}),{DB});return{status:r.status,data:await r.json()}}
+const first=await call('rooms',{title:'Invite room',name:'Host'});assert.equal(first.status,200);assert.match(first.data.code,/^\d{6}$/);
+const mapped=await call('rooms/resolve',{code:first.data.code},guest);assert.equal(mapped.data.id,first.data.id);assert.equal((await call('rooms/'+mapped.data.id+'/join',{name:'Guest'},guest)).status,200);
+assert.equal((await call('rooms/'+first.data.id)).data.inviteCode,first.data.code);assert.equal((await call('rooms/'+first.data.id,undefined,guest)).data.inviteCode,null);
+assert.equal((await call('rooms/resolve',{code:'12345'},guest)).status,400);assert.equal((await call('rooms/resolve',{code:'000000'},guest)).status,404);
+const codes=new Set([first.data.code]);for(let i=0;i<12;i++){const r=await call('rooms',{title:'Unique code test'});assert(!codes.has(r.data.code));codes.add(r.data.code)}
+sqlite.prepare('UPDATE room_invites SET expires=0 WHERE room=?').run(first.data.id);assert.equal((await call('rooms/resolve',{code:first.data.code},guest)).status,404);assert.equal((await call('rooms/'+first.data.id)).data.inviteCode,null);assert.equal((await call('rooms/'+first.data.id+'/join',{name:'Link guest'},guest)).status,200);
+console.log('PASS: six-digit code generation, unique allocation, correct room resolution, invalid/expired code errors, host code display, code join and long-link join coexist.');
