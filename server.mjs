@@ -13,7 +13,7 @@ export default {async fetch(req,env){
   const invite=await db.prepare('SELECT i.room AS id FROM room_invites i JOIN rooms r ON r.id=i.room WHERE i.code=? AND i.expires>?').bind(String(b.code),now).first();
   return invite?json({id:invite.id}):json({error:'邀请码不存在或已过期，请向房主确认'},404);
  }
- if(u.pathname==='/api/media-access'&&req.method==='GET'){const source=u.searchParams.get('source')||'';if(!/^\/(?:quark|local)\/media\/[a-f0-9-]{36}$/.test(source))return json({error:'无效片源'},400);const access=await db.prepare('SELECT r.id FROM rooms r JOIN members m ON m.room=r.id WHERE r.source=? AND m.token=? LIMIT 1').bind(source,token).first();return access?json({ok:true}):json({error:'未加入该影片的房间'},403)}
+ if(u.pathname==='/api/media-access'&&req.method==='GET'){const source=u.searchParams.get('source')||'';if(!/^(?:\/(?:quark|local)\/media\/[a-f0-9-]{36}|\/mobile\/media\/[a-f0-9-]{36}\/index\.m3u8|\/quark\/cloud\/[a-f0-9-]{36}\/(?:index\.m3u8|video\.mp4))$/.test(source))return json({error:'无效片源'},400);const access=await db.prepare('SELECT r.id FROM rooms r JOIN members m ON m.room=r.id WHERE r.source=? AND m.token=? LIMIT 1').bind(source,token).first();return access?json({ok:true}):json({error:'未加入该影片的房间'},403)}
  if(u.pathname==='/api/rooms'&&req.method==='POST'){
   const id=crypto.randomUUID().replaceAll('-','');
   await db.prepare('INSERT INTO rooms(id,host,title,updated) VALUES(?,?,?,?)').bind(id,token,String(b.title||'今晚一起看').slice(0,60),now).run();
@@ -43,7 +43,7 @@ export default {async fetch(req,env){
  if(u.pathname.endsWith('/control')&&req.method==='POST'){
   if(room.host!==token)return json({error:'只有房主可以控制播放'},403);
   let source=room.source;
-  if(b.source!==undefined){if(env.LOCAL_MEDIA&&/^\/(?:quark|local)\/media\/[a-f0-9-]{36}$/.test(b.source)){source=b.source}else{const v=new URL(b.source);if(v.protocol!=='https:')return json({error:'请使用 HTTPS 视频直链'},400);if(v.hostname==='pan.quark.cn'||v.hostname.endsWith('.pan.quark.cn'))return json({error:'夸克分享页不是视频直链，请使用合法获取的可播放地址'},400);source=v.href;}}
+  if(b.source!==undefined){if(env.LOCAL_MEDIA&&/^(?:\/(?:quark|local)\/media\/[a-f0-9-]{36}|\/mobile\/media\/[a-f0-9-]{36}\/index\.m3u8|\/quark\/cloud\/[a-f0-9-]{36}\/(?:index\.m3u8|video\.mp4))$/.test(b.source)){source=b.source}else{let v;try{v=new URL(b.source)}catch{return json({error:'请使用有效的视频网址或本机已导入片源'},400)}if(v.protocol!=='https:')return json({error:'请使用 HTTPS 视频直链'},400);if(v.hostname==='pan.quark.cn'||v.hostname.endsWith('.pan.quark.cn'))return json({error:'夸克分享页不是视频直链，请使用合法获取的可播放地址'},400);source=v.href;}}
   const position=Number(b.position);if(!Number.isFinite(position)||position<0)return json({error:'无效进度'},400);
   await db.prepare('UPDATE rooms SET source=?,position=?,playing=?,updated=?,revision=revision+1 WHERE id=?').bind(source,position,b.playing?1:0,now,id).run();return json({ok:true});
  }

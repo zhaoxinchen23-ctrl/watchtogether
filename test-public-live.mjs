@@ -10,5 +10,6 @@ const state=await(await api(base,'rooms/'+room.id,undefined,guest)).json();asser
 assert.equal((await api(base,'rooms/'+room.id+'/events',{kind:'chat',text:'public-connection-check'},guest)).status,200);const history=await(await api(local,'rooms/'+room.id,undefined,host)).json();assert(history.events.some(e=>JSON.parse(e.payload).text==='public-connection-check'));
 assert.equal((await fetch(base+source)).status,401);const media=await fetch(base+source,{headers:{Cookie:cookie,Range:'bytes=2-4'},signal:AbortSignal.timeout(20000)});assert.equal(media.status,206);assert.deepEqual([...new Uint8Array(await media.arrayBuffer())],[2,3,4]);
 assert.equal((await api(base,'rooms/'+room.id+'/control',{position:20,playing:true},guest)).status,403);
+assert.equal((await api(base,'media-diagnostics?source='+encodeURIComponent(source),undefined,guest)).status,200);assert.equal((await api(base,'media-diagnostics?source='+encodeURIComponent(source),undefined,crypto.randomUUID())).status,403);
 const invite=await(await fetch(local+'/local/public-info',{headers:{'X-WT-Local':key}})).json();assert.equal(invite.url,base);
 console.log('PASS: live HTTPS homepage, admin isolation, six-digit code resolution, public invitation/join, shared room state, chat, authenticated video byte ranges, host-only control, local invite URL.');console.log('Verified public URL: '+base);

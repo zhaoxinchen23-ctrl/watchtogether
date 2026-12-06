@@ -1,0 +1,14 @@
+import{readFileSync}from'node:fs';import vm from'node:vm';import assert from'node:assert/strict';
+const context={window:{}};vm.runInNewContext(readFileSync('playback-sync.js','utf8'),context);const create=context.window.createPlaybackSync;
+const remote={position:0,updated:0,playing:true};
+const step=(engine,now,delta,extra={})=>engine.decide({remote,now,currentTime:now/1000-delta,readyState:4,seeking:false,...extra});
+let e=create();for(let n=0;n<100;n++)assert.equal(step(e,n*1000,.08,{force:true}).seek,null,'play/metadata events must not seek when already aligned');assert.equal(e.stats(100000).seeks,0);
+e=create();for(let n=0;n<30;n++)assert.equal(step(e,n*1000,n%2?.8:-.8).seek,null,'alternating clock jitter must not repeatedly flush decoder');
+e=create();for(let now=10000;now<14000;now+=1000)assert.equal(step(e,now,1.1).seek,null);assert.equal(step(e,14000,1.1).seek,14);for(let now=15000;now<29000;now+=1000)assert.equal(step(e,now,1.1).seek,null,'seek cooldown must hold');assert.equal(step(e,29000,1.1).seek,29);assert.equal(e.stats(29000).automaticSeeks,2);
+e=create();for(let now=10000;now<=30000;now+=1000)assert.equal(step(e,now,2,{frameSamples:24,frameDropRatio:.12}).seek,null,'high frame drops must not trigger repeated automatic seeking');assert.equal(e.stats(30000).automaticSeeks,0);assert.equal(step(e,31000,2,{force:true}).seek,31,'manual alignment still works during decoder protection');
+e=create();assert.equal(step(e,10000,0).seek,null);assert.equal(step(e,11000,0,{remote:{position:60,updated:11000,playing:true}}).seek,60,'explicit host seek must apply immediately');
+e=create();assert.equal(step(e,10000,5,{readyState:2}).seek,null);assert.equal(step(e,11000,5,{seeking:true,force:true}).seek,null,'never interrupt an active seek');
+e=create();e.suspend(10000);for(let now=10000;now<40000;now+=1000)assert.equal(step(e,now,5).seek,null);assert.equal(e.stats(20000).suspendedSeconds,20);assert.equal(step(e,20000,5,{force:true}).seek,20,'manual sync remains available');
+e=create();step(e,10000,0);assert.equal(step(e,11000,1,{remote:{position:10,updated:11000,playing:false}}).seek,null);assert.equal(step(e,11000,5,{remote:{position:10,updated:11000,playing:false}}).seek,10,'host pause still sets exact position');
+const clock=context.window.createRoomClock();for(let n=0;n<5;n++)assert.equal(clock.observe(n*1000+120,n*1000,n*1000+40),100);assert.equal(clock.observe(6100,5000,15000),100,'slow asymmetric request cannot replace good clock samples');
+console.log('PASS: no redundant forced seeks, alternating-jitter rejection, sustained-drift correction with cooldown, host seek/pause, buffering/seek protection, 30-second isolation, manual correction, low-latency clock samples.');

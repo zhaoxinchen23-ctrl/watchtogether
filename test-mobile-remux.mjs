@@ -1,0 +1,36 @@
+import{findMediaTool}from'./media-tools.mjs';
+import{spawn,spawnSync}from'node:child_process';
+import{readFileSync,mkdtempSync,unlinkSync,rmdirSync}from'node:fs';
+import{tmpdir}from'node:os';
+import{join,resolve}from'node:path';
+import assert from'node:assert/strict';
+const ffmpeg=findMediaTool('ffmpeg'),dir=mkdtempSync(join(tmpdir(),'wt-remux-test-')),input=join(dir,'test.mkv'),other=join(dir,'ac3.mkv'),hevc=join(dir,'hevc.mkv');
+assert(ffmpeg&&findMediaTool('ffprobe'),'Install FFmpeg / ffprobe or configure WT_FFMPEG and WT_FFPROBE');
+const run=args=>{const r=spawnSync(ffmpeg,['-v','error',...args],{encoding:'utf8',windowsHide:true});assert.equal(r.status,0,r.stderr);return r.stdout};
+run(['-f','lavfi','-i','testsrc2=size=320x180:rate=24','-f','lavfi','-i','sine=frequency=400:sample_rate=48000','-t','14','-c:v','libx264','-g','48','-pix_fmt','yuv420p','-c:a','aac',input]);
+run(['-i',input,'-c:v','copy','-c:a','ac3',other]);
+run(['-f','lavfi','-i','testsrc2=size=320x180:rate=24','-f','lavfi','-i','anullsrc=r=48000:cl=7.1','-t','8','-c:v','libx265','-preset','ultrafast','-x265-params','log-level=error:pools=1:frame-threads=1:colorprim=9:transfer=16:colormatrix=9','-pix_fmt','yuv420p10le','-color_primaries','bt2020','-color_trc','smpte2084','-colorspace','bt2020nc','-c:a','aac',hevc]);
+const child=spawn(process.execPath,['preview.mjs'],{env:{...process.env,WT_PORT:'4183',WT_REMUX_TEST_DEBUG:'1'},windowsHide:true,stdio:['ignore','pipe','pipe']});let logs='';child.stderr.on('data',b=>logs+=b);const base='http://127.0.0.1:4183',pause=ms=>new Promise(r=>setTimeout(r,ms));
+try{
+ let html='';for(let i=0;i<60;i++){try{html=await(await fetch(base)).text();if(html.includes('wt-local-key'))break}catch{}await pause(100)}
+ const key=html.match(/name="wt-local-key" content="([^"]+)"/)?.[1];assert(key,'Preview did not start '+logs);
+ const headers={'X-WT-Local':key,'Content-Type':'application/json'};
+ async function upload(file){const r=await fetch(base+'/local/upload',{method:'POST',headers:{'X-WT-Local':key,'Content-Type':'video/x-matroska'},body:readFileSync(file)});assert.equal(r.status,200);return(await r.json()).source}
+ async function prepare(source,convertAudio=false,stereoAudio=false){const r=await fetch(base+'/local/mobile-remux',{method:'POST',headers,body:JSON.stringify({source,convertAudio,stereoAudio})});assert.equal(r.status,200);let j=await r.json();for(let i=0;i<150&&!['complete','error'].includes(j.state);i++){await pause(100);j=await(await fetch(base+'/local/mobile-remux/'+j.id,{headers})).json()}return j}
+ const source=await upload(input);
+ assert.equal((await fetch(base+'/local/mobile-remux',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source})})).status,403);
+ assert.equal((await fetch(base+'/local/mobile-remux',{method:'POST',headers,body:JSON.stringify({source:'http://example.com'})})).status,400);
+ const j=await prepare(source);assert.equal(j.state,'complete',j.error+' '+logs);assert(j.ready);assert.equal(j.info.video,'h264');assert.equal(j.info.audio,'aac');assert.equal(j.audioConverted,false);assert(j.preparedSeconds>=13);
+ const member=crypto.randomUUID(),guest=crypto.randomUUID();const api=async(path,body,who=member)=>{const r=await fetch(base+'/api/'+path,{method:body?'POST':'GET',headers:{'X-Member':who,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});return {status:r.status,data:await r.json()}};const room=(await api('rooms',{name:'remux test',nickname:'host'})).data;assert(room.id);assert.equal((await api('rooms/'+room.id+'/control',{source:j.source,position:0,playing:false})).status,200);assert.equal((await api('media-access?source='+encodeURIComponent(j.source))).status,200);assert.equal((await api('media-access?source='+encodeURIComponent(j.source),null,guest)).status,403);
+ const master=await(await fetch(base+j.source)).text();assert(master.includes('#EXT-X-STREAM-INF'));assert(master.includes('VIDEO-RANGE=SDR'));assert(master.includes('CODECS='));assert(master.includes('stream.m3u8'));const playlist=await(await fetch(base+j.source.replace('index.m3u8','stream.m3u8'))).text();assert(playlist.includes('#EXT-X-ENDLIST'));assert(playlist.includes('#EXT-X-START:TIME-OFFSET=0'));assert(playlist.includes('init.mp4'));
+ const segment=playlist.match(/seg-\d+\.m4s/)?.[0];assert(segment);assert((await(await fetch(base+j.source.replace('index.m3u8',segment))).arrayBuffer()).byteLength>1000);
+ // Decoded video hashes must remain identical after container change.
+ const asyncRun=args=>new Promise((ok,bad)=>{const p=spawn(ffmpeg,['-v','error',...args],{windowsHide:true});let out='',err='';p.stdout.on('data',b=>out+=b);p.stderr.on('data',b=>err+=b);p.on('exit',code=>code===0?ok(out):bad(Error(err+' SERVER '+logs)))});
+ const hashes=async file=>(await asyncRun(['-i',file,'-map','0:v:0','-an','-f','framemd5','-'])).split('\n').filter(x=>x&&!x.startsWith('#')).map(x=>x.split(',').at(-1).trim());
+ assert.deepEqual(await hashes(base+j.source),await hashes(input));
+ const ac3=await upload(other),denied=await prepare(ac3);assert.equal(denied.state,'error');assert(denied.error.includes('AAC'));assert(!denied.ready);
+ const accepted=await prepare(ac3,true);assert.equal(accepted.state,'complete',accepted.error);assert(accepted.audioConverted);assert.deepEqual(await hashes(base+accepted.source),await hashes(input));
+ const stereo=await prepare(ac3,true,true);assert.equal(stereo.state,'complete',stereo.error);assert(stereo.stereoAudio);assert.deepEqual(await hashes(base+stereo.source),await hashes(input));const probe=spawnSync(findMediaTool('ffprobe'),['-v','error','-show_entries','stream=codec_name,channels','-of','json',base+stereo.source],{encoding:'utf8',windowsHide:true});assert.equal(probe.status,0,probe.stderr);assert.equal(JSON.parse(probe.stdout).streams.find(s=>s.codec_name==='aac').channels,2);
+const hdr=await prepare(await upload(hevc),false,true);assert.equal(hdr.state,'complete',hdr.error);assert(hdr.stereoAudio);const hdrMaster=await(await fetch(base+hdr.source)).text();assert(hdrMaster.includes('VIDEO-RANGE=PQ'),JSON.stringify({info:hdr.info,master:hdrMaster}));assert(hdrMaster.includes('CODECS="hvc1.2.'));assert(hdrMaster.includes('mp4a.40.2'));assert.deepEqual(await hashes(base+hdr.source),await hashes(hevc));const hdrProbe=spawnSync(findMediaTool('ffprobe'),['-v','error','-show_entries','stream=codec_name,channels,pix_fmt,color_transfer','-of','json',base+hdr.source],{encoding:'utf8',windowsHide:true});assert.equal(hdrProbe.status,0,hdrProbe.stderr);const tracks=JSON.parse(hdrProbe.stdout).streams;assert.equal(tracks.find(s=>s.codec_name==='aac').channels,2);assert.equal(tracks.find(s=>s.codec_name==='hevc').pix_fmt,'yuv420p10le');assert.equal(tracks.find(s=>s.codec_name==='hevc').color_transfer,'smpte2084');
+ console.log('PASS: HEVC Main 10 HDR PQ master/CODECS, opt-in 7.1 AAC to stereo with identical video hashes; real MKV → fMP4 HLS, progressive segment serving, identical decoded video hashes, original AAC retained, AC3 refused by default and converted only with opt-in, local admin authorization, no arbitrary URL input.');
+}finally{child.kill();for(const file of[input,other,hevc])try{unlinkSync(file)}catch{}try{rmdirSync(dir)}catch{}}
