@@ -1,0 +1,14 @@
+import {readFileSync,writeFileSync,readdirSync} from 'node:fs';
+import './build.mjs';
+const html=readFileSync('dist/client.html','utf8').replaceAll("getItem('wt-token')","getItem('wt-token:'+ (document.querySelector('meta[name=\"wt-account-id\"]')?.content||'guest'))").replaceAll("setItem('wt-token',token)","setItem('wt-token:'+ (document.querySelector('meta[name=\"wt-account-id\"]')?.content||'guest'),token)").replace('let token=sessionStorage.getItem','let token=document.querySelector(\'meta[name="wt-member-id"]\')?.content||sessionStorage.getItem');
+const preview=readFileSync('preview.mjs','utf8');
+const start=preview.indexOf('const port='),end=preview.lastIndexOf('server.listen(');
+if(start<0||end<start)throw Error('Cannot find backend boundaries');
+let body=preview.slice(start,end).replace(/const port=Number\([^;]+;/,'');
+body=body.replace('key=randomUUID(),quark=createQuarkLocal({key})','key=randomUUID(),quark=createQuarkLocal({key,fetcher,sharedCacheBytes:16*1024*1024,hotReload:false})');
+body=body.replace("createMobileRemux({origin:'http://127.0.0.1:'+port})","createMobileRemux({origin:'http://127.0.0.1:'+port,root:runtimeRoot,maxBytes:256*1024*1024})");
+body=body.replace("readFileSync('dist/client.html','utf8')",JSON.stringify(html));
+body=body.replace("readFileSync('vendor/hls.min.js')",'Buffer.from('+JSON.stringify(readFileSync('vendor/hls.min.js','utf8'))+')');
+const migrations=readdirSync('drizzle').filter(f=>f.endsWith('.sql')).sort().map(f=>readFileSync('drizzle/'+f,'utf8')).join('\n');
+body=body.replace("for(const migration of readdirSync('drizzle').filter(f=>f.endsWith('.sql')).sort())sqlite.exec(readFileSync('drizzle/'+migration,'utf8'));",'sqlite.exec('+JSON.stringify(migrations)+');');
+writeFileSync('netlify-backend.mjs',preview.slice(0,start)+'\nexport const clientHTML='+JSON.stringify(html)+';\nexport function createTenantBackend({port,fetcher=fetch,runtimeRoot}={}){\n'+body+`\nreturn {server,key,sqlite,setPort(value){port=value},async clearQuark(){await quark(new Request('http://localhost/quark/logout',{method:'POST',headers:{'X-WT-Local':key,'Content-Type':'application/json'},body:'{}'}))},async close(){server.closeAllConnections();server.close();mobile.close();local.close();sqlite.close()}};\n}\n`);

@@ -31,3 +31,9 @@ outputs/
 tools/*.dll
 tools/*.zip
 tools/*.7z
+
+# Local Netlify folder
+.netlify
+
+netlify-backend.mjs
+

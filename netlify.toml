@@ -1,0 +1,12 @@
+[build]
+  command = "node netlify-build.mjs"
+  publish = "public"
+[build.environment]
+  NODE_VERSION = "24"
+[server]
+  path = "/*"
+  size = "small"
+  includedFiles = ["*.mjs", "dist/client.html", "dist/server/index.js", "drizzle/*.sql", "vendor/hls.min.js"]
+[server.scale]
+  min = 0
+  max = 1

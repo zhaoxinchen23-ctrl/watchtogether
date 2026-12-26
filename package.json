@@ -7,9 +7,17 @@
     "test": "node check.mjs",
     "start": "node preview.mjs",
     "start:public": "node public-entry.mjs",
-    "stop:public": "node stop-public.mjs"
+    "stop:public": "node stop-public.mjs",
+    "build:netlify": "node netlify-build.mjs",
+    "test:accounts": "node test-multi-user.mjs"
   },
   "engines": {
     "node": ">=24"
+  },
+  "devDependencies": {
+    "netlify-cli": "^27.33.0"
+  },
+  "dependencies": {
+    "@netlify/blobs": "^11.1.15"
   }
 }

@@ -5,8 +5,8 @@ import {randomUUID} from 'node:crypto';
 const UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const PC_UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.56 Chrome/100.0.4896.160 Electron/18.3.5.12-a038f7b798 Safari/537.36 Channel/pckk_other_ch';
 const reply=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store'}});
-export function createQuarkLocal({key,fetcher=fetch,idleTimeoutMs=20000,chunkSize=8*1024*1024,probeCloudMedia=fetcher===fetch}){
- let cookie='',generation=0;const media=new Map(),sharedMedia=createSharedRangeFetch(fetcher,{idleMs:idleTimeoutMs});
+export function createQuarkLocal({key,fetcher=fetch,idleTimeoutMs=20000,chunkSize=8*1024*1024,probeCloudMedia=fetcher===fetch,sharedCacheBytes=64*1024*1024,hotReload=true}){
+ let cookie='',generation=0;const media=new Map(),sharedMedia=createSharedRangeFetch(fetcher,{idleMs:idleTimeoutMs,maxBytes:sharedCacheBytes});
  async function upstream(path,params={},body,ua=UA){
   if(!cookie)throw Error('请先连接夸克账号');
   const url=new URL('https://drive-pc.quark.cn/1/clouddrive/'+path);for(const[k,v]of Object.entries({pr:'ucpro',fr:'pc',uc_param_str:'',...params}))url.searchParams.set(k,String(v));
@@ -20,8 +20,8 @@ export function createQuarkLocal({key,fetcher=fetch,idleTimeoutMs=20000,chunkSiz
   if(!r.ok){const code=String(d.code??d.status??'').replace(/[^0-9-]/g,'').slice(0,16);const hint=r.status===400?'请求参数或格式未被接受':r.status===401?'登录状态未被接受':r.status===403?'访问被拒绝':r.status===429?'请求过于频繁':'服务请求失败';throw Error('夸克接口请求失败（HTTP '+r.status+(code?'；错误码 '+code:'')+'）：'+hint)}
   if((d.code!==undefined&&Number(d.code)!==0)||(d.status!==undefined&&Number(d.status)!==200))throw Error('夸克拒绝请求（错误码 '+String(d.code??d.status).replace(/[^0-9-]/g,'')+'），请重新登录或稍后重试');Object.defineProperty(d,'requestAuth',{value:{cookie:requestCookie,ua},enumerable:false});return d;
  }
- let cloud=createQuarkCloud({upstream,fetcher,probe:probeCloudMedia?undefined:null});const cloudRuntimes=[cloud],cloudFile=new URL('./quark-cloud.mjs',import.meta.url);let cloudVersion=statSync(cloudFile).mtimeMs,cloudReload=null;
- async function currentCloud(){const version=statSync(cloudFile).mtimeMs;if(version===cloudVersion)return cloud;if(!cloudReload)cloudReload=(async()=>{const module=await import(cloudFile.href+'?v='+version);cloud=module.createQuarkCloud({upstream,fetcher,probe:probeCloudMedia?undefined:null});cloudRuntimes.unshift(cloud);cloudVersion=version;while(cloudRuntimes.length>8)cloudRuntimes.pop().clear();return cloud})().finally(()=>cloudReload=null);return cloudReload}
+ let cloud=createQuarkCloud({upstream,fetcher,probe:probeCloudMedia?undefined:null});const cloudRuntimes=[cloud],cloudFile=new URL('./quark-cloud.mjs',import.meta.url);let cloudVersion=hotReload?statSync(cloudFile).mtimeMs:0,cloudReload=null;
+ async function currentCloud(){if(!hotReload)return cloud;const version=statSync(cloudFile).mtimeMs;if(version===cloudVersion)return cloud;if(!cloudReload)cloudReload=(async()=>{const module=await import(cloudFile.href+'?v='+version);cloud=module.createQuarkCloud({upstream,fetcher,probe:probeCloudMedia?undefined:null});cloudRuntimes.unshift(cloud);cloudVersion=version;while(cloudRuntimes.length>8)cloudRuntimes.pop().clear();return cloud})().finally(()=>cloudReload=null);return cloudReload}
  const cloudForMedia=id=>cloudRuntimes.find(runtime=>runtime.details(id))||cloud;
  const clearClouds=()=>{for(const runtime of cloudRuntimes)runtime.clear()};
  async function list(fid='0',page=1){const d=await upstream('file/sort',{pdir_fid:fid,_page:page,_size:50,_fetch_total:1,_fetch_sub_dirs:0,_fetch_full_path:0,_sort:'file_type:asc,updated_at:desc'});return{files:(d.data?.list||[]).map(f=>({id:String(f.fid),name:String(f.file_name),dir:!!f.dir,size:Number(f.size)||0,video:!!f.video||/\.(mp4|m4v|mov|webm|mkv|avi|ts)$/i.test(f.file_name)})),total:d.metadata?._total??0,page}}
