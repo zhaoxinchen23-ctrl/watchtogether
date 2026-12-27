@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {createMultiUserApp} from './multi-user-server.mjs';
+import {createAccountService} from './account-service.mjs';
+class MemoryStore{data=new Map();async get(k){return structuredClone(this.data.get(k)??null)}async setJSON(k,v,o={}){if(o.onlyIfNew&&this.data.has(k))return{modified:false};this.data.set(k,structuredClone(v));return{modified:true}}async delete(k){this.data.delete(k)}}
+const store=new MemoryStore(),site='http://127.0.0.1:4208';
+const upstream=[];
+const fetcher=async(raw,options={})=>{
+ const u=new URL(raw),cookie=options.headers?.Cookie||'',who=cookie==='who=alice'?'alice':cookie==='who=bob'?'bob':'unknown';upstream.push({path:u.pathname,who,cookie});
+ if(u.pathname.endsWith('/file/sort'))return Response.json({code:0,data:{list:[{fid:'film',file_name:who+'.mp4',video:true}]}});
+ if(u.pathname.includes('/file/v2/play'))return Response.json({code:0,data:{video_list:[{resolution:'4k',video_info:{width:3840,height:2160,codec:'h264',format:'m3u8',finish:true,audio:{codec:'aac',channels:2},url:'https://cdn.quark.cn/'+who+'/master.m3u8?secret=fixture'}}]}});
+ if(u.pathname.endsWith('/file/download'))return Response.json({code:0,data:[{download_url:'https://dl-pc-zb.pds.quark.cn/'+who+'.mp4',file_name:who+'.mp4'}]});
+ if(u.pathname.endsWith('.m3u8'))return new Response('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nseg.m4s\n#EXT-X-ENDLIST',{headers:{'Content-Type':'application/vnd.apple.mpegurl'}});
+ return new Response(options.method==='HEAD'?null:new Uint8Array([who==='alice'?65:66,2,3]),{status:206,headers:{'Content-Type':'video/mp4','Content-Range':'bytes 0-2/3','Content-Length':'3'}});
+};
+const app=createMultiUserApp({site,store,fetcher});await new Promise(ok=>app.server.listen(4208,'127.0.0.1',ok));
+const raw=(p,o={})=>fetch(site+p,{...o,redirect:'manual',signal:AbortSignal.timeout(10000)});
+const post=(p,data,cookie='',more={})=>raw(p,{method:'POST',headers:{origin:site,'content-type':'application/json',cookie,...more},body:JSON.stringify(data)});
+const form=(mode,username,password='test-password-123456')=>raw('/account/'+mode,{method:'POST',headers:{origin:site,'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({username,password})});
+const key=async cookie=>{const r=await raw('/',{headers:{cookie}});assert.equal(r.status,200,await r.clone().text());return (await r.text()).match(/name="wt-local-key" content="([^"]+)"/)[1]};
+const privateApi=(p,data,cookie,k)=>data===undefined?raw('/quark/'+p,{headers:{cookie,'x-wt-local':k}}):post('/quark/'+p,data,cookie,{'x-wt-local':k});
+const member=()=>randomUUID();
+try{
+ assert.equal((await post('/api/rooms',{},'',{'x-member':member()})).status,401);
+ const anonymous=await(await raw('/')).text();assert(!/<meta\b[^>]*name=["']wt-local-key/.test(anonymous));assert(anonymous.includes('/account/register'));
+ const a=await form('register','alice');assert.equal(a.status,303,await a.clone().text());const ca=a.headers.getSetCookie()[0].split(';')[0];assert(a.headers.getSetCookie()[0].includes('HttpOnly; Secure; SameSite=Lax'));
+ const b=await form('register','bob');assert.equal(b.status,303,await b.clone().text());const cb=b.headers.getSetCookie()[0].split(';')[0];
+ assert.equal((await form('register','Alice')).status,409);
+ assert.equal((await form('login','alice','incorrect-password')).status,401);
+ assert(!JSON.stringify([...store.data.values()]).includes('test-password-123456'));
+ const secondAuth=createAccountService({store});assert.equal((await secondAuth.login('alice','test-password-123456')).user.username,'alice','accounts survive a new service instance');
+ const ka=await key(ca),kb=await key(cb);assert.notEqual(ka,kb);
+ const identity=async cookie=>(await(await raw('/',{headers:{cookie}})).text()).match(/name="wt-member-id" content="([^" ]+)"/)[1];
+ const ia=await identity(ca);assert.equal(await identity(ca),ia,'same account keeps host identity across tabs');assert.notEqual(ia,await identity(cb));
+ assert.equal((await privateApi('connect',{cookie:'who=alice'},ca,ka)).status,200);
+ assert.equal((await privateApi('connect',{cookie:'who=bob'},cb,kb)).status,200);
+ const la=await(await privateApi('list',undefined,ca,ka)).json(),lb=await(await privateApi('list',undefined,cb,kb)).json();assert.equal(la.files[0].name,'alice.mp4');assert.equal(lb.files[0].name,'bob.mp4');
+ assert.equal((await privateApi('list',undefined,cb,ka)).status,403,'other account key cannot be used');
+ assert.equal((await privateApi('list',undefined,'',ka)).status,401);
+ const ha=member(),hb=member(),ga=member(),gb=member();
+ const ra=await(await post('/api/rooms',{title:'Alice room',name:'Alice'},ca,{'x-member':ha})).json();
+ const rb=await(await post('/api/rooms',{title:'Bob room',name:'Bob'},cb,{'x-member':hb})).json();assert(ra.id&&rb.id);assert.notEqual(ra.code,rb.code);
+ const reentry=await raw('/api/rooms/'+ra.id,{headers:{cookie:ca,'x-member':member()}});assert.equal(reentry.status,200);assert.equal((await reentry.json()).isHost,true,'account can recover host control from a new browser tab');
+ for(const[room,guest]of [[ra,ga],[rb,gb]]){const rr=await post('/api/rooms/resolve',{code:room.code},'',{'x-member':guest});assert.equal(rr.status,200);assert.equal((await rr.json()).id,room.id);assert.equal((await post('/api/rooms/'+room.id+'/join',{name:'Friend'},'',{'x-member':guest})).status,200)}
+ assert.equal((await raw('/api/rooms/'+ra.id,{headers:{cookie:cb,'x-member':hb}})).status,403);
+ assert.equal((await post('/api/rooms/'+ra.id+'/control',{position:0},cb,{'x-member':ha})).status,403,'account ownership still checked even with another member token');
+ const sa=await(await privateApi('select',{id:'film'},ca,ka)).json(),sb=await(await privateApi('select',{id:'film'},cb,kb)).json();assert(sa.source&&sb.source);
+ assert.equal((await post('/api/rooms/'+ra.id+'/control',{source:sb.source,position:0},ca,{'x-member':ha})).status,403);
+ assert.equal((await post('/api/rooms/'+ra.id+'/control',{source:sa.source,position:0},ca,{'x-member':ha})).status,200);
+ assert.equal((await post('/api/rooms/'+rb.id+'/control',{source:sb.source,position:0},cb,{'x-member':hb})).status,200);
+ assert.equal((await raw(sa.source)).status,401);
+ const viewed=await raw(sa.source,{headers:{cookie:'WT-Member='+ga,range:'bytes=0-2'}});assert.equal(viewed.status,206);assert.deepEqual([...new Uint8Array(await viewed.arrayBuffer())],[65,2,3]);
+ assert.equal((await raw(sa.source,{headers:{cookie:cb+'; WT-Member='+gb,range:'bytes=0-2'}})).status,403,'Bob and his friend cannot read Alice video');
+ const ac=await(await privateApi('cloud-catalog',{id:'film'},ca,ka)).json();assert(ac.catalog);assert(!JSON.stringify(ac).includes('secret=fixture'));
+ assert(!(await privateApi('cloud-select',{catalog:ac.catalog,variant:ac.variants[0].id},cb,kb)).ok);
+ const cloud=await(await privateApi('cloud-select',{catalog:ac.catalog,variant:ac.variants[0].id,direct:false},ca,ka)).json();assert(cloud.source);
+ assert.equal((await post('/api/rooms/'+ra.id+'/control',{source:cloud.source,position:0},ca,{'x-member':ha})).status,200);
+ const playlist=await raw(cloud.source,{headers:{cookie:'WT-Member='+ga}});assert.equal(playlist.status,200);const manifest=await playlist.text();assert(manifest.startsWith('#EXTM3U'));const asset=manifest.split('\n').find(l=>l.startsWith('/quark/cloud/'));assert(asset);
+ assert.equal((await raw(asset,{headers:{cookie:'WT-Member='+gb}})).status,403);
+ const loggedOut=await raw('/account/logout',{method:'POST',headers:{origin:site,cookie:ca}});assert.equal(loggedOut.status,303);assert.equal((await raw('/account/me',{headers:{cookie:ca}}).then(r=>r.json())).user,null);
+ assert.equal((await privateApi('status',undefined,cb,kb).then(r=>r.json())).connected,true,'Alice logout must not disconnect Bob');
+ assert.equal((await raw('/__host/login')).status,303,'legacy shared password disabled');
+ assert.equal((await raw('/account/register',{method:'POST',headers:{origin:'https://evil.invalid','content-type':'application/x-www-form-urlencoded'},body:'username=evil&password=bad'})).status,403);
+ console.log('PASS: persistent registration/login, password hashing, duplicate names, independent private keys/directories/cookies/room codes, cross-account control/catalog/media rejection, invited Range and HLS playback, logout isolation, CSRF and disabled legacy owner login. All media is synthetic.');
+}finally{await app.close()}
